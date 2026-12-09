@@ -1,0 +1,79 @@
+﻿<Window x:Class="ChatClient.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Сетевой чат" Height="700" Width="950" 
+        MinHeight="500" MinWidth="700"
+        WindowStartupLocation="CenterScreen"
+        Background="#F3F3F3" FontFamily="Segoe UI" FontSize="14">
+
+    <Grid Margin="15">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        
+        <Border Grid.Row="0" Background="White" Padding="15" Margin="0,0,0,15">
+            <Border.Effect>
+                <DropShadowEffect Color="Gray" Opacity="0.1" BlurRadius="10" ShadowDepth="1"/>
+            </Border.Effect>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                <TextBlock Text="IP-адрес:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold"/>
+                <TextBox x:Name="TxtIp" Width="130" Text="127.0.0.1" Padding="5" VerticalContentAlignment="Center" Margin="0,0,15,0" FontSize="14"/>
+
+                <TextBlock Text="Порт:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold"/>
+                <TextBox x:Name="TxtPort" Width="80" Text="8888" Padding="5" VerticalContentAlignment="Center" Margin="0,0,15,0" FontSize="14"/>
+
+                <TextBlock Text="Имя:" VerticalAlignment="Center" Margin="0,0,8,0" FontWeight="SemiBold"/>
+                <TextBox x:Name="TxtUsername" Width="150" Padding="5" VerticalContentAlignment="Center" Margin="0,0,20,0" FontSize="14"/>
+
+                
+                <Button x:Name="BtnConnect" Content="Подключиться" Padding="15,8" Margin="0,0,10,0" FontSize="14" FontWeight="Bold" Background="#7DAF7D" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+                <Button x:Name="BtnDisconnect" Content="Отключиться" Padding="15,8" FontSize="14" FontWeight="Bold" Background="#C97070" Foreground="White" BorderThickness="0" IsEnabled="False" Cursor="Hand"/>
+            </StackPanel>
+        </Border>
+
+        
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="250"/>
+            </Grid.ColumnDefinitions>
+
+            
+            <Border Grid.Column="0" Background="White" Margin="0,0,15,0" Padding="5">
+                <ListBox x:Name="LstMessages" BorderThickness="0" FontSize="15" Margin="5"/>
+            </Border>
+
+            
+            <Border Grid.Column="1" Background="White" Padding="10">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0" Text="В сети:" FontWeight="Bold" FontSize="16" Foreground="#333" Margin="0,0,0,10" HorizontalAlignment="Center"/>
+                    <ListBox x:Name="LstUsers" Grid.Row="1" BorderThickness="0" FontSize="15" Margin="5"/>
+                </Grid>
+            </Border>
+        </Grid>
+
+        
+        <Grid Grid.Row="2" Margin="0,15,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="White" Padding="5" Margin="0,0,15,0">
+                <TextBox x:Name="TxtMessage" BorderThickness="0" FontSize="15" Padding="10" VerticalContentAlignment="Center" Height="45" Margin="0"/>
+            </Border>
+
+            
+            <Button x:Name="BtnSend" Grid.Column="1" Content="Отправить" Width="140" Height="55" FontSize="16" FontWeight="Bold" Background="#7A9CBF" Foreground="White" BorderThickness="0" Cursor="Hand"/>
+        </Grid>
+    </Grid>
+</Window>
