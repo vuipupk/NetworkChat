@@ -1,60 +1,121 @@
 ﻿using System;
-
+using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
-
 using System.Threading;
 using System.Threading.Tasks;
-
-using System.IO;
-using System.Text;
-using System.Collections.Generic;
 using ChatService.Models;
+using ChatService.Serialization;
 using Newtonsoft.Json;
 
 namespace ChatService.Network
 {
     public class ChatServer
     {
-        private readonly TcpListener _listener;
-        private readonly List<ClientSession> _clients = new List<ClientSession>();
-        private readonly object _clientsLock = new object();
-        private CancellationTokenSource _cancellationTokenSource;
-        private bool _isRunning;
+        private const int MaxUsernameLength = 30;
+        private const int MaxMessageLength = 4000;
 
-        public ChatServer(int port)
+        private readonly TcpListener _listener;
+        private readonly IMessageSerializer _serializer;
+
+        private readonly List<ClientSession> _clients =
+            new List<ClientSession>();
+
+        private readonly List<Task> _sessionTasks =
+            new List<Task>();
+
+        private readonly object _clientsLock = new object();
+        private readonly object _sessionsLock = new object();
+        private readonly object _lifecycleLock = new object();
+
+        private CancellationTokenSource _cancellationTokenSource;
+
+        private volatile bool _isRunning;
+
+        public ChatServer(int port, IMessageSerializer serializer)
         {
+            if (serializer == null)
+                throw new ArgumentNullException("serializer");
+
             _listener = new TcpListener(IPAddress.Any, port);
+            _serializer = serializer;
         }
 
         public async Task StartAsync()
         {
-            if (_isRunning)
-                return;
+            CancellationTokenSource cancellationSource;
 
-            _cancellationTokenSource = new CancellationTokenSource();
+            lock (_lifecycleLock)
+            {
+                if (_isRunning)
+                    return;
 
-            _listener.Start();
-            _isRunning = true;
+                cancellationSource = new CancellationTokenSource();
+                _cancellationTokenSource = cancellationSource;
+
+                try
+                {
+                    _listener.Start();
+                    _isRunning = true;
+                }
+                catch
+                {
+                    _cancellationTokenSource = null;
+                    cancellationSource.Dispose();
+                    throw;
+                }
+            }
 
             Console.WriteLine("Сервер запущен.");
             Console.WriteLine("Ожидание подключений...");
 
             try
             {
-                while (!_cancellationTokenSource.Token.IsCancellationRequested)
+                while (!cancellationSource.Token.IsCancellationRequested)
                 {
-                    TcpClient client = await _listener.AcceptTcpClientAsync();
+                    TcpClient client =
+                        await _listener.AcceptTcpClientAsync();
 
-                    Console.WriteLine("Подключился новый клиент.");
+                    if (cancellationSource.Token.IsCancellationRequested)
+                    {
+                        client.Close();
+                        break;
+                    }
 
                     ClientSession session = new ClientSession(client);
 
                     lock (_clientsLock)
                     {
+                        if (!_isRunning)
+                        {
+                            session.Close();
+                            continue;
+                        }
+
                         _clients.Add(session);
                     }
-                    _ = HandleSessionAsync(session);
+
+                    Console.WriteLine("Подключился новый клиент.");
+
+                    Task sessionTask = HandleSessionAsync(session);
+
+                    lock (_sessionsLock)
+                    {
+                        _sessionTasks.Add(sessionTask);
+                    }
+
+                    sessionTask.ContinueWith(
+                        delegate (Task completedTask)
+                        {
+                            lock (_sessionsLock)
+                            {
+                                _sessionTasks.Remove(completedTask);
+                            }
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.None,
+                        TaskScheduler.Default);
                 }
             }
             catch (ObjectDisposedException)
@@ -63,24 +124,98 @@ namespace ChatService.Network
             }
             catch (SocketException)
             {
-                if (_isRunning)
+                if (!cancellationSource.IsCancellationRequested)
                     throw;
             }
             finally
             {
-                _isRunning = false;
+                _listener.Stop();
+
+                CloseAllClients();
+
+                List<Task> tasksCopy;
+
+                lock (_sessionsLock)
+                {
+                    tasksCopy = new List<Task>(_sessionTasks);
+                }
+
+                try
+                {
+                    await Task.WhenAll(tasksCopy);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine(
+                        "Ошибка при завершении клиентских сессий: "
+                        + ex.Message);
+                }
+
+                lock (_lifecycleLock)
+                {
+                    if (_cancellationTokenSource == cancellationSource)
+                    {
+                        _isRunning = false;
+                        _cancellationTokenSource = null;
+                    }
+
+                    cancellationSource.Dispose();
+                }
+
+                Console.WriteLine("Сервер остановлен.");
             }
         }
-        private async Task HandleMessageAsync(ClientSession sender, string message)
+
+        public void Stop()
+        {
+            lock (_lifecycleLock)
+            {
+                if (!_isRunning)
+                    return;
+
+                _isRunning = false;
+
+                if (_cancellationTokenSource != null)
+                {
+                    _cancellationTokenSource.Cancel();
+                }
+
+                _listener.Stop();
+            }
+
+            CloseAllClients();
+        }
+
+        private void CloseAllClients()
+        {
+            List<ClientSession> clientsCopy;
+
+            lock (_clientsLock)
+            {
+                clientsCopy = new List<ClientSession>(_clients);
+                _clients.Clear();
+            }
+
+            foreach (ClientSession client in clientsCopy)
+            {
+                client.Close();
+            }
+        }
+
+        private async Task HandleMessageAsync(
+            ClientSession sender, string message)
         {
             try
             {
                 ClientRequest request =
-                    JsonConvert.DeserializeObject<ClientRequest>(message);
+                    _serializer.Deserialize<ClientRequest>(message);
 
-                if (request == null || string.IsNullOrWhiteSpace(request.Type))
+                if (request == null ||
+                    string.IsNullOrWhiteSpace(request.Type))
                 {
-                    Console.WriteLine("Получено некорректное сообщение.");
+                    await SendErrorAsync(
+                        sender, "Некорректный запрос.");
+
                     return;
                 }
 
@@ -92,29 +227,38 @@ namespace ChatService.Network
                 {
                     if (string.IsNullOrWhiteSpace(sender.Username))
                     {
-                        await sender.SendAsync(JsonConvert.SerializeObject(new
-                        {
-                            type = "error",
-                            text = "Сначала нужно подключиться к чату"
-                        }));
+                        await SendErrorAsync(
+                            sender,
+                            "Сначала нужно подключиться к чату.");
 
                         return;
                     }
+
                     if (string.IsNullOrWhiteSpace(request.Text))
                     {
-                        await sender.SendAsync(JsonConvert.SerializeObject(new
-                        {
-                            type = "error",
-                            text = "Сообщение не должно быть пустым"
-                        }));
+                        await SendErrorAsync(
+                            sender,
+                            "Сообщение не должно быть пустым.");
+
                         return;
                     }
 
-                    string chatMessage = JsonConvert.SerializeObject(new
+                    string messageText = request.Text.Trim();
+
+                    if (messageText.Length > MaxMessageLength)
+                    {
+                        await SendErrorAsync(
+                            sender,
+                            "Сообщение слишком длинное. Максимум 4000 символов.");
+
+                        return;
+                    }
+
+                    string chatMessage = _serializer.Serialize(new
                     {
                         type = "message",
                         sender = sender.Username,
-                        text = request.Text.Trim(),
+                        text = messageText,
                         time = DateTime.Now.ToString("HH:mm:ss")
                     });
 
@@ -122,46 +266,91 @@ namespace ChatService.Network
                 }
                 else
                 {
-                    Console.WriteLine("Неизвестный тип запроса: " + request.Type);
+                    await SendErrorAsync(
+                        sender,
+                        "Неизвестный тип запроса.");
                 }
             }
             catch (JsonException ex)
             {
-                Console.WriteLine("Ошибка обработки JSON: " + ex.Message);
+                Console.WriteLine(
+                    "Ошибка обработки JSON: " + ex.Message);
+
+                await SendErrorAsync(
+                    sender,
+                    "Не удалось обработать JSON.");
             }
         }
 
-        private async Task RegisterClientAsync(ClientSession session, string username)
+        private async Task SendErrorAsync(
+            ClientSession session, string errorText)
+        {
+            try
+            {
+                string errorMessage = _serializer.Serialize(new
+                {
+                    type = "error",
+                    text = errorText
+                });
+
+                await session.SendAsync(errorMessage);
+            }
+            catch (IOException)
+            {
+                await DisconnectSessionAsync(session);
+            }
+            catch (SocketException)
+            {
+                await DisconnectSessionAsync(session);
+            }
+            catch (ObjectDisposedException)
+            {
+                await DisconnectSessionAsync(session);
+            }
+        }
+
+        private async Task RegisterClientAsync(
+            ClientSession session, string username)
         {
             if (string.IsNullOrWhiteSpace(username))
             {
-                await session.SendAsync(
-                    JsonConvert.SerializeObject(new
-                    {
-                        type = "error",
-                        text = "Имя пользователя не может быть пустым."
-                    }));
+                await SendErrorAsync(
+                    session,
+                    "Имя пользователя не может быть пустым.");
 
                 return;
             }
 
             username = username.Trim();
 
+            if (username.Length > MaxUsernameLength)
+            {
+                await SendErrorAsync(
+                    session,
+                    "Имя пользователя не должно превышать 30 символов.");
+
+                return;
+            }
+
             bool usernameExists = false;
-            bool alreadyRegistered = false;
+            bool registrationInvalid = false;
 
             lock (_clientsLock)
             {
-                if (session.Username != null)
+                if (!_isRunning ||
+                    !_clients.Contains(session) ||
+                    session.Username != null)
                 {
-                    alreadyRegistered = true;
+                    registrationInvalid = true;
                 }
                 else
                 {
                     foreach (ClientSession client in _clients)
                     {
                         if (client.Username != null &&
-                            string.Equals(client.Username, username,
+                            string.Equals(
+                                client.Username,
+                                username,
                                 StringComparison.OrdinalIgnoreCase))
                         {
                             usernameExists = true;
@@ -176,39 +365,53 @@ namespace ChatService.Network
                 }
             }
 
-            if (alreadyRegistered)
+            if (registrationInvalid)
             {
-                await session.SendAsync(
-                    JsonConvert.SerializeObject(new
-                    {
-                        type = "error",
-                        text = "Вы уже зарегистрированы."
-                    }));
+                await SendErrorAsync(
+                    session,
+                    "Вы уже зарегистрированы или сервер остановлен.");
 
                 return;
             }
 
             if (usernameExists)
             {
-                await session.SendAsync(
-                    JsonConvert.SerializeObject(new
-                    {
-                        type = "error",
-                        text = "Это имя пользователя уже занято."
-                    }));
+                await SendErrorAsync(
+                    session,
+                    "Это имя пользователя уже занято.");
 
                 return;
             }
 
-            await session.SendAsync(
-                JsonConvert.SerializeObject(new
-                {
-                    type = "connect_success",
-                    username = username
-                }));
+            try
+            {
+                await session.SendAsync(
+                    _serializer.Serialize(new
+                    {
+                        type = "connect_success",
+                        username = username
+                    }));
+            }
+            catch (IOException)
+            {
+                await DisconnectSessionAsync(session);
+                return;
+            }
+            catch (SocketException)
+            {
+                await DisconnectSessionAsync(session);
+                return;
+            }
+            catch (ObjectDisposedException)
+            {
+                await DisconnectSessionAsync(session);
+                return;
+            }
 
-            Console.WriteLine("Пользователь подключился: " + username);
-            string systemMessage = JsonConvert.SerializeObject(new
+            Console.WriteLine(
+                "Пользователь подключился: " + username);
+
+            string systemMessage = _serializer.Serialize(new
             {
                 type = "system",
                 text = username + " присоединился к чату",
@@ -216,11 +419,11 @@ namespace ChatService.Network
             });
 
             await BroadcastAsync(systemMessage);
-
             await SendUserListAsync();
         }
 
-        private async Task SendUserListAsync()
+        private async Task SendUserListAsync(
+            bool updateAfterFailures = true)
         {
             List<string> usernames = new List<string>();
 
@@ -235,13 +438,13 @@ namespace ChatService.Network
                 }
             }
 
-            string message = JsonConvert.SerializeObject(new
+            string message = _serializer.Serialize(new
             {
                 type = "userlist",
                 users = usernames
             });
 
-            await BroadcastAsync(message);
+            await BroadcastAsync(message, updateAfterFailures);
         }
 
         private async Task HandleSessionAsync(ClientSession session)
@@ -252,47 +455,95 @@ namespace ChatService.Network
             }
             catch (IOException ex)
             {
-                Console.WriteLine("Ошибка чтения данных: " + ex.Message);
+                Console.WriteLine(
+                    "Ошибка чтения данных: " + ex.Message);
             }
             catch (SocketException ex)
             {
-                Console.WriteLine("Ошибка соединения: " + ex.Message);
+                Console.WriteLine(
+                    "Ошибка соединения: " + ex.Message);
             }
             catch (ObjectDisposedException)
             {
-                // Соединение уже было закрыто.
+                Console.WriteLine(
+                    "Соединение уже было закрыто.");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(
+                    "Непредвиденная ошибка при обработке клиента: "
+                    + ex.Message);
             }
             finally
             {
-                string username = session.Username;
-
-                lock (_clientsLock)
+                try
                 {
-                    _clients.Remove(session);
+                    await DisconnectSessionAsync(session);
                 }
-
-                session.Close();
-
-                Console.WriteLine("Клиент отключился.");
-
-                if (!string.IsNullOrWhiteSpace(username))
+                catch (Exception ex)
                 {
-                    string systemMessage = JsonConvert.SerializeObject(new
-                    {
-                        type = "system",
-                        text = username + " покинул чат",
-                        time = DateTime.Now.ToString("HH:mm:ss")
-                    });
+                    Console.WriteLine(
+                        "Ошибка при отключении клиента: " + ex.Message);
 
-                    await BroadcastAsync(systemMessage);
-
-                    await SendUserListAsync();
+                    session.Close();
                 }
             }
         }
 
-        private async Task BroadcastAsync(string message, ClientSession excludedSession = null)
+        private bool RemoveSession(
+            ClientSession session, out string username)
         {
+            bool wasRemoved;
+
+            lock (_clientsLock)
+            {
+                wasRemoved = _clients.Remove(session);
+                username = wasRemoved ? session.Username : null;
+            }
+
+            session.Close();
+
+            return wasRemoved;
+        }
+
+        private async Task DisconnectSessionAsync(
+            ClientSession session)
+        {
+            string username;
+
+            bool wasRemoved = RemoveSession(session, out username);
+
+            if (!wasRemoved)
+                return;
+
+            Console.WriteLine("Клиент отключился.");
+
+            if (string.IsNullOrWhiteSpace(username))
+                return;
+
+            Console.WriteLine(
+                "Пользователь покинул чат: " + username);
+
+            if (!_isRunning)
+                return;
+
+            string systemMessage = _serializer.Serialize(new
+            {
+                type = "system",
+                text = username + " покинул чат",
+                time = DateTime.Now.ToString("HH:mm:ss")
+            });
+
+            await BroadcastAsync(systemMessage);
+            await SendUserListAsync();
+        }
+
+        private async Task BroadcastAsync(
+            string message, bool updateAfterFailures = true)
+        {
+            if (!_isRunning)
+                return;
+
             List<ClientSession> clientsCopy;
 
             lock (_clientsLock)
@@ -300,12 +551,12 @@ namespace ChatService.Network
                 clientsCopy = new List<ClientSession>(_clients);
             }
 
+            List<ClientSession> failedClients =
+                new List<ClientSession>();
+
             foreach (ClientSession client in clientsCopy)
             {
                 if (string.IsNullOrWhiteSpace(client.Username))
-                    continue;
-
-                if (excludedSession != null && client == excludedSession)
                     continue;
 
                 try
@@ -314,62 +565,63 @@ namespace ChatService.Network
                 }
                 catch (IOException ex)
                 {
-                    Console.WriteLine("Ошибка отправки клиенту: " + ex.Message);
+                    Console.WriteLine(
+                        "Ошибка отправки клиенту: " + ex.Message);
 
-                    client.Close();
-
-                    lock (_clientsLock)
-                    {
-                        _clients.Remove(client);
-                    }
+                    failedClients.Add(client);
                 }
                 catch (SocketException ex)
                 {
-                    Console.WriteLine("Ошибка сети: " + ex.Message);
+                    Console.WriteLine(
+                        "Ошибка отправки клиенту: " + ex.Message);
 
-                    client.Close();
-
-                    lock (_clientsLock)
-                    {
-                        _clients.Remove(client);
-                    }
+                    failedClients.Add(client);
                 }
                 catch (ObjectDisposedException)
                 {
-                    client.Close();
-
-                    lock (_clientsLock)
-                    {
-                        _clients.Remove(client);
-                    }
+                    failedClients.Add(client);
                 }
             }
-        }
 
-        public void Stop()
-        {
-            if (!_isRunning)
+            if (failedClients.Count == 0)
                 return;
 
-            _isRunning = false;
+            List<string> disconnectedUsernames =
+                new List<string>();
 
-            _cancellationTokenSource.Cancel();
-            _listener.Stop();
-
-            List<ClientSession> clientsCopy;
-
-            lock (_clientsLock)
+            foreach (ClientSession failedClient in failedClients)
             {
-                clientsCopy = new List<ClientSession>(_clients);
-                _clients.Clear();
+                string username;
+
+                bool wasRemoved = RemoveSession(
+                    failedClient, out username);
+
+                if (wasRemoved &&
+                    !string.IsNullOrWhiteSpace(username))
+                {
+                    disconnectedUsernames.Add(username);
+                }
             }
 
-            foreach (ClientSession client in clientsCopy)
+            if (!updateAfterFailures || !_isRunning)
+                return;
+
+            foreach (string username in disconnectedUsernames)
             {
-                client.Close();
+                string systemMessage = _serializer.Serialize(new
+                {
+                    type = "system",
+                    text = username + " покинул чат",
+                    time = DateTime.Now.ToString("HH:mm:ss")
+                });
+
+                await BroadcastAsync(systemMessage, false);
             }
 
-            Console.WriteLine("Сервер остановлен.");
+            if (disconnectedUsernames.Count > 0)
+            {
+                await SendUserListAsync(false);
+            }
         }
     }
 }

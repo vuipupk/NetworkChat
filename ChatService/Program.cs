@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Threading.Tasks;
 using ChatService.Network;
+using ChatService.Serialization;
 
 namespace ChatService
 {
@@ -13,7 +14,8 @@ namespace ChatService
 
         static async Task RunServerAsync()
         {
-            ChatServer server = new ChatServer(5000);
+            IMessageSerializer serializer = new JsonMessageSerializer();
+            ChatServer server = new ChatServer(5000, serializer);
 
             Console.CancelKeyPress += (sender, e) =>
             {
@@ -21,7 +23,14 @@ namespace ChatService
                 server.Stop();
             };
 
-            await server.StartAsync();
+            try
+            {
+                await server.StartAsync();
+            }
+            finally
+            {
+                server.Stop();
+            }
         }
     }
 }
