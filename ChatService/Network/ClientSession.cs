@@ -10,6 +10,7 @@ namespace ChatService.Network
     public class ClientSession
     {
         private readonly TcpClient _client;
+        public string Username { get; set; }
         private readonly NetworkStream _stream;
         private readonly StreamReader _reader;
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);

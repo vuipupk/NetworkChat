@@ -71,6 +71,147 @@ namespace ChatService.Network
                 _isRunning = false;
             }
         }
+        private async Task HandleMessageAsync(ClientSession sender, string message)
+        {
+            try
+            {
+                ClientRequest request =
+                    JsonConvert.DeserializeObject<ClientRequest>(message);
+
+                if (request == null || string.IsNullOrWhiteSpace(request.Type))
+                {
+                    Console.WriteLine("Получено некорректное сообщение.");
+                    return;
+                }
+
+                if (request.Type == "connect")
+                {
+                    await RegisterClientAsync(sender, request.Username);
+                }
+                else
+                {
+                    Console.WriteLine("Неизвестный тип запроса: " + request.Type);
+                }
+            }
+            catch (JsonException ex)
+            {
+                Console.WriteLine("Ошибка обработки JSON: " + ex.Message);
+            }
+        }
+
+        private async Task RegisterClientAsync(ClientSession session, string username)
+        {
+            if (string.IsNullOrWhiteSpace(username))
+            {
+                await session.SendAsync(
+                    JsonConvert.SerializeObject(new
+                    {
+                        type = "error",
+                        text = "Имя пользователя не может быть пустым."
+                    }));
+
+                return;
+            }
+
+            username = username.Trim();
+
+            bool usernameExists = false;
+            bool alreadyRegistered = false;
+
+            lock (_clientsLock)
+            {
+                if (session.Username != null)
+                {
+                    alreadyRegistered = true;
+                }
+                else
+                {
+                    foreach (ClientSession client in _clients)
+                    {
+                        if (client.Username != null &&
+                            string.Equals(client.Username, username,
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            usernameExists = true;
+                            break;
+                        }
+                    }
+
+                    if (!usernameExists)
+                    {
+                        session.Username = username;
+                    }
+                }
+            }
+
+            if (alreadyRegistered)
+            {
+                await session.SendAsync(
+                    JsonConvert.SerializeObject(new
+                    {
+                        type = "error",
+                        text = "Вы уже зарегистрированы."
+                    }));
+
+                return;
+            }
+
+            if (usernameExists)
+            {
+                await session.SendAsync(
+                    JsonConvert.SerializeObject(new
+                    {
+                        type = "error",
+                        text = "Это имя пользователя уже занято."
+                    }));
+
+                return;
+            }
+
+            await session.SendAsync(
+                JsonConvert.SerializeObject(new
+                {
+                    type = "connect_success",
+                    username = username
+                }));
+
+            Console.WriteLine("Пользователь подключился: " + username);
+            string systemMessage = JsonConvert.SerializeObject(new
+            {
+                type = "system",
+                text = username + " присоединился к чату",
+                time = DateTime.Now.ToString("HH:mm:ss")
+            });
+
+            await BroadcastAsync(systemMessage);
+
+            await SendUserListAsync();
+        }
+
+        private async Task SendUserListAsync()
+        {
+            List<string> usernames = new List<string>();
+
+            lock (_clientsLock)
+            {
+                foreach (ClientSession client in _clients)
+                {
+                    if (!string.IsNullOrWhiteSpace(client.Username))
+                    {
+                        usernames.Add(client.Username);
+                    }
+                }
+            }
+
+            string message = JsonConvert.SerializeObject(new
+            {
+                type = "userlist",
+                users = usernames
+            });
+
+            await BroadcastAsync(message);
+        }
+
         private async Task HandleSessionAsync(ClientSession session)
         {
             try
@@ -91,6 +232,8 @@ namespace ChatService.Network
             }
             finally
             {
+                string username = session.Username;
+
                 lock (_clientsLock)
                 {
                     _clients.Remove(session);
@@ -99,33 +242,24 @@ namespace ChatService.Network
                 session.Close();
 
                 Console.WriteLine("Клиент отключился.");
-            }
-        }
 
-        private Task HandleMessageAsync(ClientSession sender, string message)
-        {
-            try
-            {
-                ClientRequest request = JsonConvert.DeserializeObject<ClientRequest>(message);
-
-                if (request == null || string.IsNullOrWhiteSpace(request.Type))
+                if (!string.IsNullOrWhiteSpace(username))
                 {
-                    Console.WriteLine("Получено некорректное сообщение.");
-                    return Task.CompletedTask;
+                    string systemMessage = JsonConvert.SerializeObject(new
+                    {
+                        type = "system",
+                        text = username + " покинул чат",
+                        time = DateTime.Now.ToString("HH:mm:ss")
+                    });
+
+                    await BroadcastAsync(systemMessage);
+
+                    await SendUserListAsync();
                 }
-
-                Console.WriteLine("Получен запрос типа: " + request.Type);
-
-                return Task.CompletedTask;
-            }
-            catch (JsonException ex)
-            {
-                Console.WriteLine("Ошибка обработки JSON: " + ex.Message);
-                return Task.CompletedTask;
             }
         }
 
-        private async Task BroadcastAsync(string message, ClientSession sender)
+        private async Task BroadcastAsync(string message, ClientSession excludedSession = null)
         {
             List<ClientSession> clientsCopy;
 
@@ -136,7 +270,10 @@ namespace ChatService.Network
 
             foreach (ClientSession client in clientsCopy)
             {
-                if (client == sender)
+                if (string.IsNullOrWhiteSpace(client.Username))
+                    continue;
+
+                if (excludedSession != null && client == excludedSession)
                     continue;
 
                 try
