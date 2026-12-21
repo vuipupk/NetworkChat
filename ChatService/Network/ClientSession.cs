@@ -13,6 +13,7 @@ namespace ChatService.Network
         private readonly NetworkStream _stream;
         private readonly StreamReader _reader;
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
+        private int _isClosed;
 
         public ClientSession(TcpClient client)
         {
@@ -23,12 +24,20 @@ namespace ChatService.Network
 
         public async Task RunAsync(Func<ClientSession, string, Task> messageHandler)
         {
-            string line;
-
-            while ((line = await _reader.ReadLineAsync()) != null)
+            try
             {
-                await messageHandler(this, line);
+                string line;
+
+                while ((line = await _reader.ReadLineAsync()) != null)
+                {
+                    await messageHandler(this, line);
+                }
             }
+            finally
+            {
+                Close();
+            }
+            
         }
 
         public async Task SendAsync(string message)
@@ -43,6 +52,21 @@ namespace ChatService.Network
             finally
             {
                 _sendLock.Release();
+            }
+        }
+
+        public void Close()
+        {
+            if (Interlocked.Exchange(ref _isClosed, 1) == 1)
+                return;
+
+            try
+            {
+                _reader.Dispose();
+            }
+            finally
+            {
+                _client.Close();
             }
         }
     }

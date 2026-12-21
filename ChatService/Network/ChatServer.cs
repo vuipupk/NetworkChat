@@ -9,13 +9,15 @@ using System.Threading.Tasks;
 using System.IO;
 using System.Text;
 using System.Collections.Generic;
+using ChatService.Models;
+using Newtonsoft.Json;
 
 namespace ChatService.Network
 {
     public class ChatServer
     {
         private readonly TcpListener _listener;
-        private readonly List<TcpClient> _clients = new List<TcpClient>();
+        private readonly List<ClientSession> _clients = new List<ClientSession>();
         private readonly object _clientsLock = new object();
         private CancellationTokenSource _cancellationTokenSource;
         private bool _isRunning;
@@ -46,11 +48,13 @@ namespace ChatService.Network
 
                     Console.WriteLine("Подключился новый клиент.");
 
+                    ClientSession session = new ClientSession(client);
+
                     lock (_clientsLock)
                     {
-                        _clients.Add(client);
+                        _clients.Add(session);
                     }
-                    _ = HandleClientAsync(client);
+                    _ = HandleSessionAsync(session);
                 }
             }
             catch (ObjectDisposedException)
@@ -67,21 +71,11 @@ namespace ChatService.Network
                 _isRunning = false;
             }
         }
-        private async Task HandleClientAsync(TcpClient client)
+        private async Task HandleSessionAsync(ClientSession session)
         {
             try
             {
-                NetworkStream stream = client.GetStream();
-
-                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
-                {
-                    string message;
-
-                    while ((message = await reader.ReadLineAsync()) != null)
-                    {
-                        await BroadcastAsync(message, client);
-                    }
-                }
+                await session.RunAsync(HandleMessageAsync);
             }
             catch (IOException ex)
             {
@@ -91,46 +85,94 @@ namespace ChatService.Network
             {
                 Console.WriteLine("Ошибка соединения: " + ex.Message);
             }
+            catch (ObjectDisposedException)
+            {
+                // Соединение уже было закрыто.
+            }
             finally
             {
                 lock (_clientsLock)
                 {
-                    _clients.Remove(client);
+                    _clients.Remove(session);
                 }
-                client.Close();
+
+                session.Close();
+
                 Console.WriteLine("Клиент отключился.");
             }
         }
 
-        private async Task BroadcastAsync (string message, TcpClient sender)
+        private Task HandleMessageAsync(ClientSession sender, string message)
         {
-            List<TcpClient> clientsCopy;
-            lock (_clientsLock) 
+            try
             {
-                clientsCopy = new List<TcpClient>(_clients);
+                ClientRequest request = JsonConvert.DeserializeObject<ClientRequest>(message);
+
+                if (request == null || string.IsNullOrWhiteSpace(request.Type))
+                {
+                    Console.WriteLine("Получено некорректное сообщение.");
+                    return Task.CompletedTask;
+                }
+
+                Console.WriteLine("Получен запрос типа: " + request.Type);
+
+                return Task.CompletedTask;
+            }
+            catch (JsonException ex)
+            {
+                Console.WriteLine("Ошибка обработки JSON: " + ex.Message);
+                return Task.CompletedTask;
+            }
+        }
+
+        private async Task BroadcastAsync(string message, ClientSession sender)
+        {
+            List<ClientSession> clientsCopy;
+
+            lock (_clientsLock)
+            {
+                clientsCopy = new List<ClientSession>(_clients);
             }
 
-            foreach (TcpClient client in clientsCopy)
+            foreach (ClientSession client in clientsCopy)
             {
                 if (client == sender)
                     continue;
+
                 try
                 {
-                    byte[] data = Encoding.UTF8.GetBytes(message + "\n");
-
-                    NetworkStream stream = client.GetStream();
-
-                    await stream.WriteAsync(data, 0, data.Length);
+                    await client.SendAsync(message);
                 }
                 catch (IOException ex)
                 {
                     Console.WriteLine("Ошибка отправки клиенту: " + ex.Message);
+
                     client.Close();
+
+                    lock (_clientsLock)
+                    {
+                        _clients.Remove(client);
+                    }
                 }
                 catch (SocketException ex)
                 {
                     Console.WriteLine("Ошибка сети: " + ex.Message);
+
                     client.Close();
+
+                    lock (_clientsLock)
+                    {
+                        _clients.Remove(client);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    client.Close();
+
+                    lock (_clientsLock)
+                    {
+                        _clients.Remove(client);
+                    }
                 }
             }
         }
@@ -144,6 +186,19 @@ namespace ChatService.Network
 
             _cancellationTokenSource.Cancel();
             _listener.Stop();
+
+            List<ClientSession> clientsCopy;
+
+            lock (_clientsLock)
+            {
+                clientsCopy = new List<ClientSession>(_clients);
+                _clients.Clear();
+            }
+
+            foreach (ClientSession client in clientsCopy)
+            {
+                client.Close();
+            }
 
             Console.WriteLine("Сервер остановлен.");
         }
