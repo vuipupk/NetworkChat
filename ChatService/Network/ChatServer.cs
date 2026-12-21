@@ -88,6 +88,38 @@ namespace ChatService.Network
                 {
                     await RegisterClientAsync(sender, request.Username);
                 }
+                else if (request.Type == "message")
+                {
+                    if (string.IsNullOrWhiteSpace(sender.Username))
+                    {
+                        await sender.SendAsync(JsonConvert.SerializeObject(new
+                        {
+                            type = "error",
+                            text = "Сначала нужно подключиться к чату"
+                        }));
+
+                        return;
+                    }
+                    if (string.IsNullOrWhiteSpace(request.Text))
+                    {
+                        await sender.SendAsync(JsonConvert.SerializeObject(new
+                        {
+                            type = "error",
+                            text = "Сообщение не должно быть пустым"
+                        }));
+                        return;
+                    }
+
+                    string chatMessage = JsonConvert.SerializeObject(new
+                    {
+                        type = "message",
+                        sender = sender.Username,
+                        text = request.Text.Trim(),
+                        time = DateTime.Now.ToString("HH:mm:ss")
+                    });
+
+                    await BroadcastAsync(chatMessage);
+                }
                 else
                 {
                     Console.WriteLine("Неизвестный тип запроса: " + request.Type);
