@@ -1,4 +1,5 @@
 ﻿using System;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using ChatClient.Interfaces;
@@ -9,6 +10,7 @@ namespace ChatClient
     public partial class MainWindow : Window
     {
         private IChatClient _client;
+        private bool _isClosing;
 
         public MainWindow()
         {
@@ -105,6 +107,28 @@ namespace ChatClient
             {
                 LstMessages.Items.Add($"[{DateTime.Now:HH:mm:ss}] ОШИБКА: {ex.Message}");
             }
+        }
+
+        protected override async void OnClosing(CancelEventArgs e)
+        {
+            if (!_isClosing && _client != null)
+            {
+                e.Cancel = true;
+                _isClosing = true;
+
+                try
+                {
+                    await _client.DisconnectAsync();
+                }
+                catch
+                {
+
+                }
+
+                Close();
+            }
+
+            base.OnClosing(e);
         }
     }
 }

@@ -77,6 +77,7 @@ namespace ChatClient.Services
             }
             catch
             {
+                _isDisconnecting = true;
                 await DisconnectInternalAsync();
                 throw;
             }
@@ -213,7 +214,6 @@ namespace ChatClient.Services
             _tcpClient = null;
             _receiveTask = null;
             _connectTcs = null;
-            _isDisconnecting = false;
         }
     }
 }
