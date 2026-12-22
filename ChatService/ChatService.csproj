@@ -45,15 +45,15 @@
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Xml" />
   </ItemGroup>
-	<ItemGroup>
-		<Compile Include="Models\ClientRequest.cs" />
-		<Compile Include="Network\ClientSession.cs" />
-		<Compile Include="Network\ChatServer.cs" />
-		<Compile Include="Serialization\IMessageSerializer.cs" />
-		<Compile Include="Serialization\JsonMessageSerializer.cs" />
-		<Compile Include="Program.cs" />
-		<Compile Include="Properties\AssemblyInfo.cs" />
-	</ItemGroup>
+  <ItemGroup>
+    <Compile Include="Models\ClientRequest.cs" />
+    <Compile Include="Network\ClientSession.cs" />
+    <Compile Include="Network\ChatServer.cs" />
+    <Compile Include="Serialization\IMessageSerializer.cs" />
+    <Compile Include="Serialization\JsonMessageSerializer.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+  </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
     <None Include="packages.config" />
