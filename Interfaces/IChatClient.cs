@@ -9,6 +9,7 @@ namespace ChatClient.Interfaces
         event Action<string> OnMessageReceived;
         event Action<List<string>> OnUserListUpdated;
         event Action<string> OnErrorOccurred;
+        event Action OnDisconnected;
 
         Task ConnectAsync(string ip, int port, string username);
         Task DisconnectAsync();

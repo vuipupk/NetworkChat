@@ -120,7 +120,7 @@ namespace ChatService.Network
             }
             catch (ObjectDisposedException)
             {
-                // Listener был остановлен.
+
             }
             catch (SocketException)
             {

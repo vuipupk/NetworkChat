@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Windows;
+using System.Windows.Input;
 using ChatClient.Interfaces;
 using ChatClient.Services;
 
@@ -12,37 +13,98 @@ namespace ChatClient
         public MainWindow()
         {
             InitializeComponent();
-            _client = new MockChatClient();
+            _client = new TcpChatClient();
+            AttachClientEvents(_client);
 
-            _client.OnMessageReceived += (msg) => Dispatcher.Invoke(() => LstMessages.Items.Add(msg));
-            _client.OnUserListUpdated += (users) => Dispatcher.Invoke(() => {
-                LstUsers.Items.Clear();
-                foreach (var u in users) LstUsers.Items.Add(u);
-            });
+            BtnConnect.Click += BtnConnect_Click;
+            BtnDisconnect.Click += BtnDisconnect_Click;
+            BtnSend.Click += async (s, e) => await SendMessageAsync();
 
-            BtnConnect.Click += async (s, e) => {
-                await _client.ConnectAsync(TxtIp.Text, int.Parse(TxtPort.Text), TxtUsername.Text);
-                BtnConnect.IsEnabled = false; BtnDisconnect.IsEnabled = true;
-            };
-
-            BtnDisconnect.Click += async (s, e) => {
-                await _client.DisconnectAsync();
-                BtnConnect.IsEnabled = true; BtnDisconnect.IsEnabled = false;
-            };
-
-            BtnSend.Click += async (s, e) => await SendMessage();
-
-            TxtMessage.KeyDown += async (s, e) => {
-                if (e.Key == System.Windows.Input.Key.Enter) await SendMessage();
+            TxtMessage.KeyDown += async (s, e) =>
+            {
+                if (e.Key == Key.Enter)
+                {
+                    e.Handled = true;
+                    await SendMessageAsync();
+                }
             };
         }
 
-        private async System.Threading.Tasks.Task SendMessage()
+        private void AttachClientEvents(IChatClient client)
+        {
+            client.OnMessageReceived += (msg) =>
+                Dispatcher.Invoke(() => LstMessages.Items.Add(msg));
+
+            client.OnUserListUpdated += (users) =>
+                Dispatcher.Invoke(() =>
+                {
+                    LstUsers.Items.Clear();
+                    foreach (var u in users) LstUsers.Items.Add(u);
+                });
+
+            client.OnErrorOccurred += (err) =>
+                Dispatcher.Invoke(() => LstMessages.Items.Add($"[{DateTime.Now:HH:mm:ss}] ОШИБКА: {err}"));
+
+            client.OnDisconnected += () =>
+                Dispatcher.Invoke(() =>
+                {
+                    BtnConnect.IsEnabled = true;
+                    BtnDisconnect.IsEnabled = false;
+                    TxtIp.IsEnabled = true;
+                    TxtPort.IsEnabled = true;
+                    TxtUsername.IsEnabled = true;
+                    LstUsers.Items.Clear();
+                });
+        }
+
+        private async void BtnConnect_Click(object sender, RoutedEventArgs e)
+        {
+            if (!int.TryParse(TxtPort.Text, out int port))
+            {
+                MessageBox.Show("Введите корректный порт.", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            BtnConnect.IsEnabled = false;
+            LstMessages.Items.Clear();
+            LstUsers.Items.Clear();
+
+            try
+            {
+                await _client.ConnectAsync(TxtIp.Text.Trim(), port, TxtUsername.Text.Trim());
+
+                BtnDisconnect.IsEnabled = true;
+                TxtIp.IsEnabled = false;
+                TxtPort.IsEnabled = false;
+                TxtUsername.IsEnabled = false;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(ex.Message, "Ошибка подключения", MessageBoxButton.OK, MessageBoxImage.Error);
+                BtnConnect.IsEnabled = true;
+                BtnDisconnect.IsEnabled = false;
+            }
+        }
+
+        private async void BtnDisconnect_Click(object sender, RoutedEventArgs e)
+        {
+            BtnDisconnect.IsEnabled = false;
+            await _client.DisconnectAsync();
+        }
+
+        private async System.Threading.Tasks.Task SendMessageAsync()
         {
             if (string.IsNullOrWhiteSpace(TxtMessage.Text)) return;
-            string msg = $"{TxtUsername.Text}: {TxtMessage.Text}";
-            await _client.SendMessageAsync(msg);
-            TxtMessage.Clear();
+
+            try
+            {
+                await _client.SendMessageAsync(TxtMessage.Text.Trim());
+                TxtMessage.Clear();
+            }
+            catch (Exception ex)
+            {
+                LstMessages.Items.Add($"[{DateTime.Now:HH:mm:ss}] ОШИБКА: {ex.Message}");
+            }
         }
     }
 }
